@@ -54,14 +54,18 @@ class Fold(SimulatedActuator):
 
 
 class PokerAgent(Agent):
-    def function(self, percept):
+    def default_function(self, percept):
         if percept.get("turn", False):
             return {"name": "check", "params": {}}
-        return {"name": "fold", "params": {}}
+        return {"name": "", "params": {}}
 
-    def __init__(self, env: SimulatedEnvironment):
+    def function(self, percept):
+        return self._strategy(percept)
+
+    def __init__(self, env: SimulatedEnvironment, function=None):
         super().__init__()
         env.add(self.id)
+        self._strategy = function or self.default_function
 
         check_actuator = Check(env)
         check_actuator.agent = self

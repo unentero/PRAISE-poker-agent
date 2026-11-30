@@ -5,7 +5,7 @@ from environments import SimulatedEnvironment
 import random
 
 class PokerTable(SimulatedEnvironment):
-    def __init__(self,size,base_chips):
+    def __init__(self,size,base_chips,total_rounds):
         super().__init__()
         # basic items
         self._agents = [] 
@@ -20,6 +20,7 @@ class PokerTable(SimulatedEnvironment):
         self.playerChips = {}
         self.playerBets = {}
         self.gameWinner = ""
+        self.winnerHand = []
         # table parameters
         self.smallBlind = 5
         self.bigBlind = 2*self.smallBlind
@@ -28,10 +29,13 @@ class PokerTable(SimulatedEnvironment):
         self.bigBlindId = 0
         self.currentTurn = 0
         self.currentStage = -1  
+        self.currentRound = 0
+        self.maxRounds = total_rounds
         self.pot = 0
         self.cardsOnTable = []
         self.tableSize = size
         self.baseChips = base_chips
+
         
     def add(self, agent_id: int) -> None:
         if not(agent_id in self._agents) and len(self._agents) < self.tableSize:   
@@ -50,27 +54,66 @@ class PokerTable(SimulatedEnvironment):
     def add_statebuffer(self, agent_id: int, statebuffer: IStateBuffer) -> None:
         super(PokerTable, self).add_statebuffer(agent_id, statebuffer)
         statebuffer.update(
-            {"name": self.agentsAlias[agent_id], 
+            {"name": self.agentsAlias[agent_id],
             "stage": self.currentStage,
             "player cards": self.playerCards[agent_id],
             "table cards": self.cardsOnTable,
             "chips": self.playerChips[agent_id],
             "maxBet": self.maxBet,  
             "pot" : self.pot, 
-            "winner":self.gameWinner
+            "winner": self.gameWinner,
+            "winner-hand": self.winnerHand,
+            "all-player-cards": {},
+            "round": self.currentRound,
+            "all_folded": self.all_folded()
             })
 
     def remove_statebuffer(self, agent_id: int,statebuffer: IStateBuffer) -> None:
         super(PokerTable, self).remove_statebuffer(agent_id, statebuffer)
 
+    def player_cards(self,agent_id):
+        cards = {}
+    
+        for player_id, p_cards in self.playerCards.items():
+            if agent_id == player_id:
+                cards[self.agentsAlias[player_id]] = p_cards
+            else:
+                #verificar si foldean, por ahora sin implementar (folder es _ _)
+                if player_id in self.foldedPlayers:
+                    cards[self.agentsAlias[player_id]] = ['_','_']
+                if self.currentStage == 5:
+                    cards[self.agentsAlias[player_id]] = p_cards
+                else:
+                    cards[self.agentsAlias[player_id]] = ['#','#']
+        return cards
+
+    def available_players(self):
+        #playerOrder {} {p1:0;p2:1;p3:2;p4:3}
+        #foldedPlayers [] [p1]
+        #availablePlayers {p2:1;p3:2;p4:3}
+        availablePlayers = {k:v for k,v in self.playerOrder.items() if k not in self.foldedPlayers}
+        return availablePlayers
+
     def next_turn(self):
+        #si hay 1 jugador en availablePlayers, juega ese. si hay mas de 1 jugador en availablePlayers currentTurn+1 % len(self._agents)
+        # ese valor tiene que estar en lista_disponibles 
+        availablePlayers = self.available_players()
+        lista_disponibles = list(availablePlayers.values())
+        if len(lista_disponibles) == 1:
+            self.currentTurn == lista_disponibles[0]
+        else:
+            self.currentTurn = (self.currentTurn+1)%len(self._agents)
+            while self.currentTurn not in lista_disponibles:
+                self.currentTurn = (self.currentTurn+1)%len(self._agents)
+
+    def next_turn2(self):
         if self.currentTurn < len(self._agents)-1:
             self.currentTurn += 1
         else:
             self.currentTurn = 0
 
     def has_called(self):
-        active_players = [agent for agent in self._agents if agent  not in self.foldedPlayers]
+        active_players = [agent for agent in self._agents if agent not in self.foldedPlayers]
         if len(active_players) <= 1:
             all_called = True
         all_called = True
@@ -116,6 +159,7 @@ class PokerTable(SimulatedEnvironment):
                 self.deduct_chips(agent_id, amount_to_call)
                 self.playerBets[agent_id] += amount_to_call
             self.next_turn()
+            
         
     def raise_bet(self,agent_id,amount):
         if agent_id in self._agents:            
@@ -129,6 +173,8 @@ class PokerTable(SimulatedEnvironment):
     def fold(self, agent_id):
         if agent_id in self._agents:
             self.foldedPlayers.append(agent_id)
+            self.next_turn()
+            
 
     def clean_bets(self):
         self.maxBet = 0
@@ -143,13 +189,19 @@ class PokerTable(SimulatedEnvironment):
     def get_winner(self):
         all_cards = {}
         cards_table = self.cardsOnTable[:5]
-        for agent_id in self._agents:
-            all_cards[agent_id] = self.playerCards.get(agent_id,[]) + cards_table
-        
-        winnerID , resultado = EvaluadorPoker.determinar_ganador(all_cards)
-        self.gameWinner = self.agentsAlias[winnerID]
-        self.add_chips(winnerID,self.pot)
-        return winnerID, resultado
+        if self.all_folded():
+            winnerID = next((a for a in self._agents if a not in self.foldedPlayers), None)
+            self.gameWinner = self.agentsAlias[winnerID]
+            self.winnerHand = []
+            return winnerID
+        else: 
+            for agent_id in self._agents:
+                all_cards[agent_id] = self.playerCards.get(agent_id,[]) + cards_table
+            winnerID , resultado = EvaluadorPoker.determinar_ganador(all_cards)
+            self.gameWinner = self.agentsAlias[winnerID]
+            self.add_chips(winnerID,self.pot)
+            self.winnerHand = all_cards[winnerID]
+        return winnerID
 
     def all_players_have_cards(self):
         for agent_id in self._agents:
@@ -195,6 +247,35 @@ class PokerTable(SimulatedEnvironment):
     def prepare_stage_5(self): # Showdown
         self.currentStage = 5
         self.get_winner()
+
+    def clean_table_cards(self):
+        self.cardsOnTable = []
+
+    def clean_player_cards(self):
+        self.playerCards = {}
+
+    def change_player_order(self):
+        agent = self._agents.pop()
+        self._agents.append(agent)
+        order = 0
+        for agent_id in self._agents:
+            self.playerOrder[agent_id] = order
+            order += 1
+
+    
+    def new_round(self):
+        self.currentRound += 1
+        self.change_player_order()
+        self.currentStage = -1
+        self.pot = 0
+        self.gameWinner = ""
+        self.winnerHand = []
+        self.mazo = Deck().deck
+        random.shuffle(self.mazo) 
+        self.foldedPlayers = []
+        self.clean_bets()
+        self.clean_table_cards()
+        self.clean_player_cards()
     
     def all_folded(self):
         return (len(self.foldedPlayers) == self.tableSize -1)
@@ -207,9 +288,8 @@ class PokerTable(SimulatedEnvironment):
 
     def get_player_cards(self, agent_id):
         if agent_id in self._agents:
-            return self.playerCards[agent_id]
-        else:
-            return []
+            return self.playerCards.get(agent_id,[])
+        return []
         
     def get_table_cards(self,agent_id):
         return self.cardsOnTable
@@ -258,14 +338,15 @@ class PokerTable(SimulatedEnvironment):
                     self.prepare_stage_0()
                 elif self.currentStage == 0:
                     self.prepare_stage_1()
-                #logica has_called
                 if self.all_players_have_cards:
                     if self.has_called():
                         if self.all_folded():
                             winnerID = next((a for a in self._agents if a not in self.foldedPlayers), None)
                             if winnerID is not None:
-                                self.gameWinner = self.agentsAlias[winnerID]
-                                self.add_chips(winnerID, self.pot)   
+                                self.get_winner()
+                                #self._update_statebuffers()
+                                #self.new_round()
+                            self.currentStage == 5   
                         elif self.currentStage == 1:
                             self.prepare_stage_2()
                         elif len(self.cardsOnTable)==3 and self.currentStage == 2:
@@ -274,6 +355,8 @@ class PokerTable(SimulatedEnvironment):
                             self.prepare_stage_4()
                         elif len(self.cardsOnTable)==5 and self.currentStage == 4:
                             self.prepare_stage_5()
+                        elif (self.currentStage == 5) and (self.currentRound <= self.maxRounds):
+                            self.new_round()
                 self._update_statebuffers()
             else:
                 print(f"Invalid action: {action_name}")
@@ -285,8 +368,12 @@ class PokerTable(SimulatedEnvironment):
             "pot": self.pot,
             "stage": self.currentStage,
             "winner": self.gameWinner,
+            "winner-hand": self.winnerHand,
             "maxBet": self.maxBet,
             "chips": self.playerChips.get(agent_id, 0),
+            "all-player-cards": self.player_cards(agent_id),
+            "round": self.currentRound,
+            "all_folded": self.all_folded()
         }
 
     def _update_statebuffers(self) -> None:
